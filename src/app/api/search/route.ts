@@ -47,14 +47,54 @@ export async function POST(req: Request) {
   const target = new URL(req.url).searchParams.get("source");
   if (target && !source.safeParse(target).success)
     return reply({ message: "対象が不正です。" }, 400);
+  const page = Number(new URL(req.url).searchParams.get("page") ?? 1);
+  if (
+    !Number.isInteger(page) ||
+    page < 1 ||
+    page > 10000 ||
+    (page > 1 && !target)
+  )
+    return reply({ message: "ページ指定が不正です。" }, 400);
+  const picked = adapters.filter((a) => !target || a.source === target);
+  if (req.headers.get("accept") === "application/x-ndjson") {
+    const abort = new AbortController();
+    const stream = new ReadableStream({
+      async start(controller) {
+        const emit = (data: unknown) => {
+          if (!abort.signal.aborted)
+            controller.enqueue(
+              new TextEncoder().encode(JSON.stringify(data) + "\n"),
+            );
+        };
+        emit({ searchedAt });
+        await search(
+          { ...input.data, pages: 1 },
+          picked,
+          42000,
+          page,
+          (row) =>
+            emit({
+              row: { ...row, sourceUrl: row.sourceUrl ?? sites[row.source] },
+            }),
+          AbortSignal.any([abort.signal, req.signal]),
+        );
+        emit({ completedAt: new Date().toISOString() });
+        if (!abort.signal.aborted) controller.close();
+      },
+      cancel() {
+        abort.abort();
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        "Content-Type": "application/x-ndjson",
+        "Cache-Control": "private, no-store, no-transform",
+        "X-Accel-Buffering": "no",
+      },
+    });
+  }
   const results = (
-    await search(
-      input.data,
-      adapters.filter((a) => !target || a.source === target),
-    )
-  ).map((row) => ({
-    ...row,
-    sourceUrl: row.sourceUrl ?? sites[row.source],
-  }));
+    await search(input.data, picked, 42000, page, undefined, req.signal)
+  ).map((row) => ({ ...row, sourceUrl: row.sourceUrl ?? sites[row.source] }));
   return reply({ searchedAt, completedAt: new Date().toISOString(), results });
 }

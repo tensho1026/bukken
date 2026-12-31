@@ -1,4 +1,6 @@
 "use client";
+import { buildings } from "../lib/insights";
+import { Warning } from "./insights";
 import dynamic from "next/dynamic";
 import { useState } from "react";
 import { useBook, mark, update, cache } from "../lib/store";
@@ -45,6 +47,11 @@ function Detail({ p }: { p: Property }) {
       <button type="button" onClick={run} disabled={loading}>
         {loading ? "詳細を取得中…" : "入居日・費用・設備を詳細ページから取得"}
       </button>
+      <Warning
+        text={Object.entries(info)
+          .map(([k, v]) => k + " " + v)
+          .join(" ／ ")}
+      />
       {Object.entries(info).map(([k, v]) => (
         <p key={k}>
           <b>{k}</b>　{v}
@@ -128,6 +135,11 @@ export function Actions({ p }: { p: Property }) {
         <p>未確認・加点保留　{s.unknown.join("、") || "なし"}</p>
         {c ? (
           <>
+            {p.fee == null && (
+              <small>
+                管理費未記載のため、概算では仮定額 {yen(b.costs.管理費)} を使用
+              </small>
+            )}
             <h4>
               概算　月額 {yen(c.monthly)} ・ 初期費用 {yen(c.initial)}
             </h4>
@@ -312,7 +324,9 @@ export function Board({
     if (m?.status === "非表示") return false;
     if (tab === "お気に入り") return m?.favorite;
     if (tab === "管理中") return true;
-    return tab === "全物件" ? tag !== "前回のみ" : tag === tab;
+    return tab === "全物件" || tab === "建物別"
+      ? tag !== "前回のみ"
+      : tag === tab;
   });
   function metric(p: Property) {
     const v =
@@ -333,13 +347,16 @@ export function Board({
         ? -v
         : v;
   }
-  const groups = merge(rows.sort((a, b) => metric(a) - metric(b)));
+  const groups = (tab === "建物別" ? buildings : merge)(
+    rows.sort((a, b) => metric(a) - metric(b)),
+  );
   return (
     <div className="tools mt-4">
       <div className="flex flex-wrap gap-2">
         {[
           "サイト別",
           "全物件",
+          "建物別",
           "新着",
           "値下げ",
           "値上げ",
@@ -385,7 +402,10 @@ export function Board({
               {render(p, list.get(p.url)?.label ?? "保存時の情報")}
               {others.length > 0 && (
                 <details>
-                  <summary>同じ物件の候補 {others.length} 件</summary>
+                  <summary>
+                    {tab === "建物別" ? "同じ建物の別掲載" : "同じ物件の候補"}{" "}
+                    {others.length} 件
+                  </summary>
                   {others.map((o) => render(o, list.get(o.url)?.label ?? ""))}
                 </details>
               )}

@@ -22,6 +22,16 @@ const { chromium } = require("playwright-core"),
     await p.evaluate(() => localStorage.setItem("sumai:v1", "{"));
     await p.reload();
     await p.waitForSelector("[role=alert]");
+    await p.getByText("家具配置シミュレーション", { exact: true }).click();
+    await click("＋電子ピアノ");
+    await click("＋作業机");
+    await p.getByText(/赤色は家具/).waitFor();
+    await click("90度回転");
+    await click("家具を削除");
+    await p.getByText("家具配置シミュレーション", { exact: true }).click();
+    await p.check("[name=fees]");
+    await p.fill("[name=min]", "70000");
+    await p.fill("[name=max]", "85000");
     await p.check("[name=localOnly]");
     await click("物件を登録");
     const fill = (k, v) => p.fill("dialog [name=" + k + "]", v);
@@ -32,6 +42,14 @@ const { chromium } = require("playwright-core"),
     await click("検索する");
     await p
       .getByText(/初回取得/)
+      .first()
+      .waitFor();
+    await p
+      .getByText("管理費不明・総額要確認", { exact: true })
+      .first()
+      .waitFor();
+    await p
+      .getByText(/合計額確認済み 0件.*総額要確認 1件/)
       .first()
       .waitFor();
     await click("☆ お気に入り");
@@ -75,6 +93,9 @@ const { chromium } = require("playwright-core"),
           "base64",
         ),
       }),
+    );
+    await p.route("**/api/elevation", (r) =>
+      r.fulfill({ json: { elevation: 10 } }),
     );
     await click("地図");
     await click("同意して地図を表示");
@@ -120,6 +141,9 @@ const { chromium } = require("playwright-core"),
           "base64",
         ),
       }),
+    );
+    await p.route("**/api/elevation", (r) =>
+      r.fulfill({ json: { elevation: 10 } }),
     );
     await click("地図");
     await click("同意して地図を表示");
@@ -177,6 +201,37 @@ const { chromium } = require("playwright-core"),
     await click("検索する");
     assert.equal(requests.length, 3);
     await p.waitForSelector("header button:enabled");
+    await p.unroute("**/api/search*");
+    await p.route("**/api/search*", (route) => {
+      const at = new Date().toISOString();
+      return route.fulfill({
+        json: {
+          searchedAt: at,
+          completedAt: at,
+          results: [
+            {
+              source: "SUUMO",
+              status: "supported",
+              applied: [],
+              partial: true,
+              properties: [],
+              at,
+              message: "途中停止 HTTP 202",
+            },
+          ],
+        },
+      });
+    });
+    await click("キャッシュを使わず再取得");
+    await p.getByText("一部取得", { exact: true }).first().waitFor();
+    await p
+      .getByText(/途中停止 HTTP 202/)
+      .first()
+      .waitFor();
+    await p
+      .getByText(/比較不能（一部ページ未取得）/)
+      .first()
+      .waitFor();
     assert.deepEqual(errors, []);
     console.log("UI ok");
   } finally {

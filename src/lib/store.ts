@@ -1,3 +1,4 @@
+import { streamed, type Report } from "./stream";
 import { create } from "zustand";
 import Dexie from "dexie";
 import { QueryClient } from "@tanstack/react-query";
@@ -74,24 +75,14 @@ export async function execute(
   current: State,
   retry?: Source,
   force = false,
+  notify: Report = () => {},
+  signal = new AbortController().signal,
 ) {
   const clientKey = ["search", key(q), retry ?? ""];
   const data = await cache.fetchQuery({
     queryKey: clientKey,
     staleTime: retry || force || q.localOnly ? 0 : 15000,
-    queryFn: async () => {
-      const res = await fetch(
-        "/api/search" + (retry ? "?source=" + encodeURIComponent(retry) : ""),
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(q),
-          signal: AbortSignal.timeout(50000),
-        },
-      );
-      if (!res.ok) throw Error();
-      return response.parse(await res.json());
-    },
+    queryFn: () => streamed(q, retry, notify, signal),
   });
   if (retry && current.last) {
     const row = data.results.find((r) => r.source === retry);

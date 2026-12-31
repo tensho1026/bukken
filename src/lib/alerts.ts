@@ -43,7 +43,15 @@ export function alerts(
             watch.name,
             type,
             r.source,
-            p.rent == null ? "" : p.rent + "円",
+            p.rent == null
+              ? ""
+              : p.rent +
+                "円" +
+                (watch.q.fees
+                  ? p.fee == null
+                    ? "（管理費不明・総額要確認）"
+                    : "（管理費込み" + (p.rent + p.fee) + "円）"
+                  : ""),
             p.url,
           ].join(" "),
         );

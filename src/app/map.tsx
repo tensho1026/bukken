@@ -38,6 +38,7 @@ export async function locate(
   return point as Point;
 }
 export default function MapView({ rows }: { rows: Property[] }) {
+  const [layer, choose] = useState("通常");
   const root = useRef<HTMLDivElement>(null),
     [office, set] = useState(""),
     [active, start] = useState<string>(),
@@ -119,11 +120,69 @@ export default function MapView({ rows }: { rows: Property[] }) {
       }
       map.fitBounds(bounds, { padding: 45, maxZoom: 15 });
       const [lng, lat] = points[0].p;
+      const heights = async (p: Point) => {
+        try {
+          const r = await fetch("/api/elevation", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(p),
+            signal,
+          });
+          const h = (await r.json()).elevation;
+          return typeof h === "number" ? h : undefined;
+        } catch {
+          return;
+        }
+      };
+      const elevation = heights(points[0].p);
+      const hazard = "https://disaportaldata.gsi.go.jp/raster/";
+      const pref = rows[0]?.address?.startsWith("埼玉")
+        ? "11"
+        : rows[0]?.address?.startsWith("千葉")
+          ? "12"
+          : "13";
+      const layers = [
+        ["洪水", hazard + "01_flood_l2_shinsuishin_data", 17],
+        ["傾斜", "https://cyberjapandata.gsi.go.jp/xyz/slopemap", 15],
+        ...["dosekiryu", "kyukeisha", "jisuberi"].map((n) => [
+          "土砂",
+          hazard + "05_" + n + "keikaikuiki_data/" + pref,
+          17,
+        ]),
+      ] as const;
+      const drawLayer = () => {
+        if (!map || signal.aborted) return;
+        layers.forEach(([group, url, level], i) => {
+          if (layer !== group) return;
+          const id = "hazard" + i;
+          map!.addSource(id, {
+            type: "raster",
+            tiles: [url + "/{z}/{x}/{y}.png"],
+            tileSize: 256,
+            maxzoom: Number(level),
+            attribution: "出典：国土地理院・ハザードマップポータルサイト",
+          });
+          map!.addLayer({
+            id,
+            type: "raster",
+            source: id,
+            paint: { "raster-opacity": 0.6 },
+          });
+        });
+      };
+      if (map.isStyleLoaded()) drawLayer();
+      else map.once("load", drawLayer);
+
       const stations: Point[] = [];
+      const facilities: { p: Point; label: string; name: string }[] = [];
       let note = "";
       try {
         const query =
           '[out:json][timeout:8];(node["railway"="station"](around:1800,' +
+          lat +
+          "," +
+          lng +
+          ' );node["amenity"="hospital"](around:3000,' +
           lat +
           "," +
           lng +
@@ -141,10 +200,13 @@ export default function MapView({ rows }: { rows: Property[] }) {
           const p: Point = [n.lon, n.lat],
             label = n.tags.railway
               ? "駅"
-              : n.tags.shop === "supermarket"
-                ? "スーパー"
-                : "コンビニ";
+              : n.tags.amenity === "hospital"
+                ? "病院"
+                : n.tags.shop === "supermarket"
+                  ? "スーパー"
+                  : "コンビニ";
           if (label === "駅") stations.push(p);
+          facilities.push({ p, label, name: n.tags.name || label });
           pin(p, n.tags.name || label, label, "#226857");
         }
       } catch {
@@ -164,6 +226,31 @@ export default function MapView({ rows }: { rows: Property[] }) {
           "#b84619",
         );
       }
+      const h = await elevation;
+      if (signal.aborted) return;
+      note += " 先頭物件の概算標高 " + (h == null ? "不明" : h + "m") + "。";
+      for (const kind of ["駅", "病院", "スーパー", "コンビニ"]) {
+        const closest = facilities
+          .filter((f) => f.label === kind)
+          .sort(
+            (a, b) => distance(points[0].p, a.p) - distance(points[0].p, b.p),
+          )[0];
+        if (!closest) continue;
+        note +=
+          " " +
+          kind +
+          "：" +
+          closest.name +
+          " 約" +
+          distance(points[0].p, closest.p) +
+          "m。";
+        if (kind === "駅" && h != null) {
+          const other = await heights(closest.p);
+          if (other != null)
+            note += " 駅との標高差 " + Math.abs(other - h).toFixed(1) + "m。";
+        }
+      }
+      if (signal.aborted) return;
       report(points.length + "件を表示。位置不明 " + misses + "件。" + note);
     }
     report("位置を確認しています…");
@@ -175,7 +262,7 @@ export default function MapView({ rows }: { rows: Property[] }) {
       controller.abort();
       map?.remove();
     };
-  }, [active, json]);
+  }, [active, json, layer]);
   return (
     <div className="my-3">
       <p>
@@ -188,6 +275,39 @@ export default function MapView({ rows }: { rows: Property[] }) {
         onChange={(e) => set(e.target.value)}
       />
       <button onClick={() => start(office)}>同意して地図を表示</button>
+      <select
+        aria-label="地図レイヤー"
+        value={layer}
+        onChange={(e) => choose(e.target.value)}
+      >
+        {["通常", "洪水", "土砂", "傾斜"].map((t) => (
+          <option key={t}>{t}</option>
+        ))}
+      </select>
+      <small>
+        出典：国土地理院・ハザードマップポータルサイト。土砂は先頭物件の都県のみ。色がない場所も安全とは限りません。凡例と最新情報は公式地図で確認してください。
+      </small>
+      <a
+        href="https://disaportal.gsi.go.jp/maps/"
+        target="_blank"
+        rel="noreferrer"
+      >
+        重ねるハザードマップ ↗
+      </a>
+      <a
+        target="_blank"
+        rel="noreferrer"
+        href="https://doboku.metro.tokyo.lg.jp/start/03-jyouhou/ekijyouka/top.aspx/"
+      >
+        東京都の液状化予測図 ↗
+      </a>
+      <a
+        target="_blank"
+        rel="noreferrer"
+        href="https://www.mlit.go.jp/toshi/toshi_tobou_tk_000038.html"
+      >
+        全国の液状化傾向図 ↗
+      </a>
       <p>{status}</p>
       <div style={{ height: active === undefined ? 0 : 390 }} ref={root} />
     </div>

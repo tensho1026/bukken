@@ -502,3 +502,32 @@ article .tools {
 .tools > fieldset {
   padding: 10px 0;
 }
+.floor {
+  position: relative;
+  overflow: hidden;
+  background:
+    linear-gradient(#dce4df 1px, transparent 1px),
+    linear-gradient(90deg, #dce4df 1px, transparent 1px);
+  margin: 16px auto;
+  outline: 2px solid #566760;
+}
+.floor button {
+  position: absolute;
+  padding: 0;
+  overflow: hidden;
+  touch-action: none;
+  font-size: 11px;
+  line-height: 1.1;
+  cursor: grab;
+  color: #152c24;
+}
+progress,
+meter {
+  accent-color: var(--orange);
+}
+.tools figure {
+  margin: 0;
+}
+figure img {
+  max-width: 100%;
+}

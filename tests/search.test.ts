@@ -83,7 +83,7 @@ test("inclusive rent, fees, missing data, text and equipment", () => {
     { layouts: ["1R"] },
   ])
     assert.ok(!matches(p, { ...f, ...patch }));
-  assert.ok(!matches({ ...p, fee: undefined }, f));
+  assert.ok(matches({ ...p, fee: undefined }, f));
   assert.ok(matches({ ...p, fee: 0 }, f));
 });
 test("validate range, urls and malformed storage", () => {

@@ -16,7 +16,31 @@ const size = z.number().positive().max(100000).optional();
 export const query = z
   .strictObject({
     areas: list,
-    pages: z.number().int().min(1).max(3).default(1),
+    exclude: z.array(word).max(15).optional(),
+    move: z
+      .union([z.literal("即入居"), z.string().regex(/^\d{4}-(0[1-9]|1[012])$/)])
+      .optional(),
+    commute: z
+      .strictObject({
+        to: word,
+        minutes: z.number().int().positive().max(600),
+        endWalk: z.number().int().min(0).max(120),
+        pass: num,
+        transfers: z.number().int().min(0).max(9),
+        routes: z
+          .array(
+            z.strictObject({
+              from: word,
+              minutes: z.number().int().min(0).max(600),
+              transfers: z.number().int().min(0).max(9),
+              pass: num,
+            }),
+          )
+          .min(1)
+          .max(30),
+      })
+      .optional(),
+    pages: z.number().int().min(1).max(10000).default(1),
     localOnly: z.boolean().default(false),
     city: word.optional(),
     stations: list,
@@ -38,6 +62,9 @@ export const property = z
     url: z.url().max(2048),
     name: word.optional(),
     floor: num,
+    structure: word.optional(),
+    move: word.optional(),
+    photoTypes: z.array(word).max(4).optional(),
     roomNo: word.optional(),
     photos: z
       .array(
@@ -50,7 +77,7 @@ export const property = z
             ),
           ),
       )
-      .max(2)
+      .max(4)
       .optional(),
     rent: num,
     fee: num,
@@ -85,8 +112,11 @@ export const result = z
     source,
     status: z.enum(["manual", "supported", "unavailable", "error"]),
     message: word,
+    nextPage: z.number().int().positive().optional(),
     partial: z.boolean().optional(),
     pagesRead: num,
+    skipped: num,
+    pageKey: z.string().max(64).optional(),
     sourceUrl: z.url().optional(),
     properties: z.array(property),
     applied: z.array(query.keyof()),
@@ -113,7 +143,11 @@ export const response = z.object({
 });
 export type Adapter = {
   source: Source;
-  search: (q: Query, signal: AbortSignal) => Promise<Result>;
+  search: (
+    q: Query,
+    signal: AbortSignal,
+    startPage?: number,
+  ) => Promise<Result>;
 };
 export function manual(source: Source, message: string): Adapter {
   return {

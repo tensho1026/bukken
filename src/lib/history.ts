@@ -1,3 +1,4 @@
+import { stationMatch, extraMatches } from "./rules";
 import { z } from "zod";
 import {
   property,
@@ -28,7 +29,8 @@ export function matches(p: Property, q: Query) {
   if (
     !any(p.address, q.areas) ||
     !any(p.address, q.city ? [q.city] : []) ||
-    !any(p.station, q.stations)
+    !stationMatch(p.station, q.stations) ||
+    !extraMatches(p, q)
   )
     return false;
   if (
@@ -38,9 +40,14 @@ export function matches(p: Property, q: Query) {
   )
     return false;
   if (q.min != null || q.max != null) {
-    if (p.rent == null || (q.fees && p.fee == null)) return false;
-    const price = p.rent + (q.fees ? p.fee! : 0);
-    if (price < (q.min ?? 0) || price > (q.max ?? Infinity)) return false;
+    if (p.rent == null) return false;
+    // With an unknown nonnegative fee only an already excessive base rent rules out a match.
+    if (q.fees && p.fee == null) {
+      if (q.max != null && p.rent > q.max) return false;
+    } else {
+      const price = p.rent + (q.fees ? p.fee! : 0);
+      if (price < (q.min ?? 0) || price > (q.max ?? Infinity)) return false;
+    }
   }
   return (
     (q.size == null || (p.size != null && p.size >= q.size)) &&

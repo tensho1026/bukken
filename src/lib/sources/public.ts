@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import robots from "robots-parser";
 import { extract } from "../extract";
 import { matches } from "../history";
@@ -68,7 +69,7 @@ export async function read(url: string, signal: AbortSignal, isPolicy = false) {
 export function publicList(source: Source): Adapter {
   return {
     source,
-    async search(q, signal) {
+    async search(q, signal, startPage = 1) {
       if (q.localOnly)
         return manual(
           source,
@@ -113,11 +114,13 @@ export function publicList(source: Source): Adapter {
             "unavailable",
           );
         const collected = new Map<string, Result["properties"][number]>();
+        let nextPage: number | undefined;
+        let pageKey: string | undefined;
         let pagesRead = 0,
           skipped = 0,
           partial = false;
         const seen = new Set<string>();
-        for (let page = 1; page <= q.pages; page++) {
+        for (let page = startPage; page < startPage + q.pages; page++) {
           const url = new URL(route.url);
           if (page > 1)
             url.searchParams.set(
@@ -129,7 +132,7 @@ export function publicList(source: Source): Adapter {
             break;
           }
           try {
-            if (page > 1)
+            if (page > startPage)
               await new Promise((resolve) => setTimeout(resolve, 1200));
             const html = await read(url.href, signal);
             if (
@@ -169,6 +172,12 @@ export function publicList(source: Source): Adapter {
               break;
             }
             pagesRead++;
+            // Compare unfiltered listing URLs. Different pages can have the same matching subset.
+            pageKey = parsed.rows.length
+              ? createHash("sha256")
+                  .update(JSON.stringify(parsed.rows.map((p) => p.url).sort()))
+                  .digest("hex")
+              : undefined;
             skipped += parsed.skipped;
             for (const p of parsed.rows) {
               seen.add(p.url);
@@ -187,6 +196,7 @@ export function publicList(source: Source): Adapter {
                     String(page + 1)
                 );
               });
+            nextPage = hasNext ? page + 1 : undefined;
             if (!hasNext) break;
           } catch (error) {
             if (error instanceof Issue && error.message.includes("頻度"))
@@ -203,6 +213,9 @@ export function publicList(source: Source): Adapter {
           at: new Date().toISOString(),
           properties,
           pagesRead,
+          skipped,
+          pageKey,
+          nextPage: partial || collected.size > 300 ? undefined : nextPage,
           partial: partial || collected.size > 300,
           applied: route.applied,
           sourceUrl: route.url,
@@ -212,7 +225,7 @@ export function publicList(source: Source): Adapter {
             seen.size +
             "件を確認、" +
             properties.length +
-            "件が一致。" +
+            "件の候補。" +
             (partial ? "一部ページの取得に失敗。" : "") +
             (skipped ? "一部解析不可。" : "") +
             (collected.size > 300 ? "先頭300件のみ表示。" : "") +

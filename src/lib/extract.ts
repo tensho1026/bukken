@@ -1,3 +1,4 @@
+import { commuteMatches, stationMatch } from "./rules";
 import { load } from "cheerio/slim";
 import {
   property,
@@ -130,8 +131,16 @@ export function extract(source: Source, html: string, at: string, q?: Query) {
     const station =
       stops.find(
         (s) =>
-          q?.stations.some((k) => s.includes(clean(k))) &&
-          (q.walk == null ||
+          stationMatch(s, q?.stations ?? []) &&
+          (!q?.commute ||
+            commuteMatches(
+              s,
+              s.includes("バス")
+                ? undefined
+                : number(s.match(/徒?歩\s*(\d+)\s*分/)?.[1]),
+              q,
+            )) &&
+          (q?.walk == null ||
             (!s.includes("バス") &&
               Number(s.match(/徒?歩\s*(\d+)分/)?.[1]) <= q.walk)),
       ) ||
@@ -158,34 +167,47 @@ export function extract(source: Source, html: string, at: string, q?: Query) {
     );
     const featureSelector =
       ".c-cassette-list__tag,.cassetteitem_tag,.feature,.equipment,.specTag,.tag";
-    const photos = [
-      ...new Set(
-        [
-          parent
-            .find(
-              ".cassetteitem-detail img,.c-building__thumb img,.prg-lazy-display",
-            )
-            .first(),
-          room.find("img").first(),
-        ]
-          .map(
-            (img) =>
-              img.attr("data-original") ||
-              img.attr("rel") ||
-              img.attr("src") ||
-              "",
-          )
-          .filter(
-            (v) =>
-              v.length < 2048 &&
-              /^https:\/\/(?:img\d+\.suumo\.com|image\d*\.homes\.jp|img\.chintai\.net)\//.test(
-                v,
-              ),
-          ),
-      ),
-    ];
+    const images = new Map<string, string>();
+    for (const img of [
+      ...parent
+        .find(
+          ".cassetteitem-detail img,.c-building__thumb img,.bukkenPhoto img,.moduleHead img",
+        )
+        .toArray(),
+      ...room.find("img").toArray(),
+    ]) {
+      const src =
+        img.attribs["data-original"] ||
+        img.attribs.rel ||
+        img.attribs.src ||
+        "";
+      if (
+        !/^https:\/\/(?:img\d+\.suumo\.com|image\d*\.homes\.jp|img\.chintai\.net)\//.test(
+          src,
+        ) ||
+        src.length > 2048
+      )
+        continue;
+      const alt = img.attribs.alt || "";
+      const tag =
+        /間取/.test(alt) || $(img).closest(".floarPlan").length
+          ? "間取り図"
+          : /外観/.test(alt)
+            ? "外観"
+            : /内観|室内|居室/.test(alt)
+              ? "内装"
+              : "掲載写真";
+      images.set(src, tag);
+      if (images.size >= 4) break;
+    }
+    const photos = [...images.keys()];
     const p = property.safeParse({
       photos,
+      photoTypes: [...images.values()],
+      move: body.match(
+        /即入居可|即時|即日|(?:\d{4}年)?\d{1,2}月(?:上旬|中旬|下旬)?入居/,
+      )?.[0],
+      structure: info.match(/木造|鉄筋コンクリート|鉄骨造/)?.[0],
       floor: Number.isFinite(floor) ? floor : undefined,
       roomNo: cell(".c-cassette-list__room-num,.roomNumber") || undefined,
       source,

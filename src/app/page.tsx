@@ -1,4 +1,6 @@
 "use client";
+import { Extras, Assessment, Travel } from "./insights";
+import { createContext, useContext } from "react";
 import { useState, useRef, useEffect } from "react";
 import {
   House,
@@ -71,7 +73,11 @@ const features = [
   "南向き",
   "ネット無料",
 ];
+const scope = createContext<State>({ items: [] });
 const labels = {
+  exclude: "除外",
+  move: "入居",
+  commute: "通勤",
   localOnly: "登録物件のみ",
   pages: "最大ページ数",
   areas: "エリア",
@@ -111,6 +117,8 @@ function summary(q: Query) {
     fields(q)
       .map((k) => {
         const v = q[k];
+        if (k === "commute" && q.commute)
+          return q.commute.to + "まで" + q.commute.minutes + "分以内";
         if (k === "fees") return v ? "管理費込み" : "管理費別";
         return (
           labels[k] +
@@ -234,7 +242,10 @@ function Card({
   label: string;
   manual: boolean;
 }) {
+  const now = useContext(scope).last;
   const info = [
+    ["入居", p.move],
+    ["構造", p.structure],
     ["管理費・共益費", p.fee, "円"],
     ["敷金", p.deposit],
     ["礼金", p.gift],
@@ -254,17 +265,22 @@ function Card({
       {p.photos?.length ? (
         <details className="tools">
           <summary>掲載画像を表示（掲載元へ接続）</summary>
-          <div className="flex gap-2">
-            {p.photos.map((url) => (
-              <img
-                key={url}
-                loading="lazy"
-                className="w-[46%] object-contain max-h-44"
-                src={url}
-                alt="掲載元の写真・図面"
-                referrerPolicy="no-referrer"
-                onError={(e) => (e.currentTarget.alt = "画像を取得できません")}
-              />
+          <div className="flex gap-2 flex-wrap">
+            {p.photos.map((url, i) => (
+              <figure className="w-[46%]" key={url}>
+                <figcaption>{p.photoTypes?.[i] ?? "掲載写真"}</figcaption>
+                <img
+                  key={url}
+                  loading="lazy"
+                  className="w-full object-contain max-h-44"
+                  src={url}
+                  alt="掲載元の写真・図面"
+                  referrerPolicy="no-referrer"
+                  onError={(e) =>
+                    (e.currentTarget.alt = "画像を取得できません")
+                  }
+                />
+              </figure>
             ))}
           </div>
         </details>
@@ -290,6 +306,14 @@ function Card({
       <a href={p.url} target="_blank" rel="noreferrer">
         元サイトで物件を見る ↗　{p.url}
       </a>
+      {p.fee == null ? (
+        <strong className="accent">管理費不明・総額要確認</strong>
+      ) : (
+        p.rent != null && (
+          <strong>管理費込み月額 {(p.rent + p.fee).toLocaleString()}円</strong>
+        )
+      )}
+      {now && <Assessment p={p} rows={now.rows} q={now.q} />}
       <Actions p={p} />
     </article>
   );
@@ -328,6 +352,9 @@ function Editor({
                 (s) => new URL(sites[s]).origin === u.origin,
               ),
               name: str("name"),
+              floor: number("floor"),
+              structure: str("structure"),
+              move: str("move"),
               rent: number("rent"),
               fee: number("fee"),
               deposit: str("deposit"),
@@ -410,6 +437,22 @@ function Editor({
             ))}
           </select>
         </label>
+        <label>
+          所在階
+          <input type="number" name="floor" defaultValue={initial?.floor} />
+        </label>
+        <label>
+          構造
+          <input name="structure" defaultValue={initial?.structure} />
+        </label>
+        <label>
+          入居時期
+          <input
+            name="move"
+            placeholder="即入居可、2027年3月など"
+            defaultValue={initial?.move}
+          />
+        </label>
         <Shared item={initial} />
         {error && <p role="alert">{error}</p>}
         <button className="primary">保存する</button>
@@ -455,6 +498,9 @@ export default function Page() {
   const [version, reset] = useState(0);
   const [defaults, restore] = useState(empty);
   const lock = useRef(false);
+  const cancel = useRef<AbortController | null>(null);
+  const [live, preview] = useState<Result[]>([]);
+  const [goal, setGoal] = useState({ pages: 1, count: 4 });
   const form = useRef<HTMLFormElement>(null);
   const { items, last, previous } = state;
   const book = useBook((s) => s.data),
@@ -462,6 +508,10 @@ export default function Page() {
   const [progress, report] = useState("");
   useEffect(() => {
     let mounted = true;
+    if (process.env.NODE_ENV === "production" && "serviceWorker" in navigator)
+      navigator.serviceWorker
+        .register("/sw.js")
+        .catch(() => warn("オフライン機能を利用できません。"));
     readState()
       .then((data) => {
         if (data && mounted) {
@@ -513,6 +563,9 @@ export default function Page() {
       return;
     try {
       await erase();
+      localStorage.removeItem("room");
+      localStorage.removeItem("budget");
+      window.dispatchEvent(new Event("clear-book"));
       warn("");
     } catch {
       warn("ブラウザから削除できませんでした。");
@@ -531,6 +584,31 @@ export default function Page() {
       ...common,
       localOnly: !!str("localOnly"),
       pages: number("pages"),
+      move: str("immediate") ? "即入居" : str("move"),
+      exclude: all("exclude").length ? all("exclude") : undefined,
+      commute: str("useRoute")
+        ? {
+            to: str("to"),
+            endWalk: number("endWalk"),
+            minutes: number("minutes"),
+            transfers: number("transfers"),
+            pass: number("pass"),
+            routes: str("routes")
+              ?.split(/\n/)
+              .filter((line) => line.trim())
+              .map((line) => {
+                const [from, time, transfers, pass, ...extra] = line
+                  .split(/[,、，]/)
+                  .map((v) => v.trim());
+                return {
+                  from,
+                  minutes: time && !extra.length ? Number(time) : NaN,
+                  transfers: transfers ? Number(transfers) : NaN,
+                  pass: pass ? Number(pass) : undefined,
+                };
+              }),
+          }
+        : undefined,
       areas: multi("areas"),
       city: str("city"),
       stations: multi("stations"),
@@ -540,7 +618,7 @@ export default function Page() {
       fees: !!str("fees"),
     });
     if (!parsed.success) {
-      error("入力値や家賃の上限・下限を確認してください。");
+      error("入力値、家賃の上下限、通勤経路の入力形式を確認してください。");
       return;
     }
     error("");
@@ -550,6 +628,8 @@ export default function Page() {
     if (lock.current) return;
     const qs = batch ?? [input()];
     if (!qs.length || !qs[0]) return;
+    const controller = new AbortController();
+    cancel.current = controller;
     lock.current = true;
     loading(true);
     error("");
@@ -557,7 +637,10 @@ export default function Page() {
       failed = 0;
     try {
       for (const [i, q] of qs.entries()) {
+        if (controller.signal.aborted) break;
         if (!q) continue;
+        preview([]);
+        setGoal({ pages: q.pages, count: retry ? 1 : 4 });
         if (i && !q.localOnly) {
           report("次の検索まで待機中…");
           await new Promise((r) => setTimeout(r, 5200));
@@ -568,11 +651,22 @@ export default function Page() {
           reset((v) => v + 1);
         }
         try {
-          current = await execute(q, current, retry, force);
+          current = await execute(
+            q,
+            current,
+            retry,
+            force,
+            preview,
+            controller.signal,
+          );
           save(current);
         } catch {
           failed++;
         }
+      }
+      if (controller.signal.aborted) {
+        report("中止しました。未完了の検索は保存していません。");
+        return;
       }
       if (failed)
         error(failed + "件の検索に失敗しました。前の結果は保持されています。");
@@ -580,12 +674,15 @@ export default function Page() {
       if (window.innerWidth < 900)
         document.getElementById("results")?.scrollIntoView();
     } finally {
+      preview([]);
       lock.current = false;
       loading(false);
     }
   }
   const visible =
     last?.data.results.filter((r) => !filter || r.source === filter) ?? [];
+  const shown = last?.rows.filter((p) => !filter || p.source === filter) ?? [];
+  const unknown = shown.filter((p) => p.fee == null || p.rent == null).length;
   const pending =
     items.some(
       (p) =>
@@ -677,7 +774,10 @@ export default function Page() {
               <label>
                 サイトごとの最大取得ページ数
                 <select name="pages" defaultValue={defaults.pages}>
-                  {[1, 2, 3].map((n) => (
+                  <option value={10000}>
+                    全ページ（次ページがなくなるまで）
+                  </option>
+                  {[1, 2, 3, 5, 10, 20].map((n) => (
                     <option key={n} value={n}>
                       {n}ページ
                     </option>
@@ -758,6 +858,31 @@ export default function Page() {
                 </legend>
                 {choices("layouts", layouts, defaults.layouts)}
               </fieldset>
+              <fieldset>
+                <legend>除外（記載がある場合）</legend>
+                {choices(
+                  "exclude",
+                  ["木造", "1階", "ユニットバス", "定期借家", "楽器不可"],
+                  defaults.exclude,
+                )}
+              </fieldset>
+              <label>
+                入居希望月
+                <input
+                  type="month"
+                  name="move"
+                  defaultValue={defaults.move === "即入居" ? "" : defaults.move}
+                />
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  name="immediate"
+                  defaultChecked={defaults.move === "即入居"}
+                />{" "}
+                即入居のみ（月指定より優先）
+              </label>
+              <Travel q={defaults} />
               <Shared q={defaults} />
             </fieldset>
             <div className="submit">
@@ -779,8 +904,47 @@ export default function Page() {
               }}
             />
             <Settings />
+            <Extras rows={last?.rows ?? []} />
             <Compare />
             {progress && <p role="status">{progress}</p>}
+            {busy && (
+              <section className="panel tools">
+                <button onClick={() => cancel.current?.abort()}>
+                  検索を中止
+                </button>
+                <progress
+                  className="w-full"
+                  max={goal.count}
+                  value={live.reduce(
+                    (n, x) =>
+                      n +
+                      (!x.nextPage || x.nextPage > goal.pages
+                        ? 1
+                        : (x.pagesRead ?? 0) / goal.pages),
+                    0,
+                  )}
+                />
+                {live.map((r) => (
+                  <details key={r.source}>
+                    <summary>
+                      {r.source}　{r.pagesRead ?? 0}ページ取得 ／{" "}
+                      {r.properties.length}件
+                    </summary>
+                    <p>{r.message}</p>
+                    {r.properties.slice(0, 10).map((p) => (
+                      <a
+                        href={p.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        key={p.url}
+                      >
+                        {p.name || p.station}　{p.rent}円
+                      </a>
+                    ))}
+                  </details>
+                ))}
+              </section>
+            )}
             <div className="row">
               <h2>
                 検索結果{" "}
@@ -807,10 +971,27 @@ export default function Page() {
                 <br />
                 検索条件　{summary(last.q)}
                 {!last.q.localOnly &&
-                  " ／ 最大" +
-                    last.q.pages +
-                    "ページ（同条件は15秒キャッシュ）"}
+                  (last.q.pages === 10000
+                    ? " ／ 全ページ"
+                    : " ／ 最大" + last.q.pages + "ページ") +
+                    "（同条件は15秒キャッシュ）"}
               </p>
+            )}
+            {visible.some((r) => r.partial || r.skipped) && (
+              <p className="accent" role="status">
+                取得できなかったページまたは解析できない掲載があります。件数は確認できた候補のみです。
+              </p>
+            )}
+            {last?.q.fees && shown.length > 0 && (
+              <div className="notice mt-3">
+                <div>
+                  合計額確認済み {shown.length - unknown}件 ／ 総額要確認{" "}
+                  {unknown}件
+                  <p>
+                    管理費・共益費が未記載の場合は、家賃だけで上限を超えない限り候補に残します。総額が範囲外の可能性があります。
+                  </p>
+                </div>
+              </div>
             )}
             {pending && (
               <p className="accent">
@@ -840,7 +1021,7 @@ export default function Page() {
                   {last?.q.localOnly
                     ? "外部サイトへのアクセスはありません。"
                     : last
-                      ? "サイト名を押すと物件一覧が開きます。条件の確認に必要な情報がない物件は除外しています。"
+                      ? "サイト名を押すと物件一覧が開きます。管理費不明の物件も候補に含めます。"
                       : "市区町村を指定してください。各一覧を取得後、条件で絞り込みます。認証が必要なサイトは停止します。"}
                 </p>
               </div>
@@ -854,136 +1035,162 @@ export default function Page() {
                 キャッシュを使わず再取得
               </button>
             )}
-            <Board
-              state={state}
-              filter={filter}
-              render={(p, label) => (
-                <Card
-                  key={p.url}
-                  p={p}
-                  label={label}
-                  manual={!!last?.q.localOnly}
-                />
-              )}
-            />
-            {(last?.data.results ?? idle)
-              .filter((r) => !filter || filter === r.source)
-              .map((r) => {
-                const diff = last && compare(last, previous, r);
-                const manual = r.status === "manual";
+            <scope.Provider value={state}>
+              <Board
+                state={state}
+                filter={filter}
+                render={(p, label) => (
+                  <Card
+                    key={p.url}
+                    p={p}
+                    label={label}
+                    manual={!!last?.q.localOnly}
+                  />
+                )}
+              />
+              {(last?.data.results ?? idle)
+                .filter((r) => !filter || filter === r.source)
+                .map((r) => {
+                  const diff = last && compare(last, previous, r);
+                  const manual = r.status === "manual";
 
-                const ignored = last
-                  ? fields(last.q)
-                      .filter((k) => !r.applied.includes(k))
-                      .map((k) =>
-                        k === "fees" && !last.q.fees ? "管理費別" : labels[k],
-                      )
-                  : [];
-                return (
-                  <details
-                    open={
-                      !last ||
-                      manual ||
-                      r.status !== "supported" ||
-                      !!filter ||
-                      !diff?.cards.length
-                    }
-                    key={filter + r.source + (last?.data.searchedAt || "")}
-                    className="site"
-                  >
-                    <summary>
-                      <span className={"logo l" + sourceIndex(r.source)}>
-                        <Building2 size={21} />
-                      </span>
-                      <h3>{r.source}</h3>
-                      <em className={r.status}>
-                        {last ? statuses[r.status] : "未検索"}
-                      </em>
-                      <b className="ml-auto">
-                        {!manual && r.status !== "supported"
-                          ? "—"
-                          : diff
-                            ? diff.cards.length + " 件"
-                            : "—"}
-                      </b>
-                      <ChevronDown size={17} />
-                    </summary>
-                    <div className="inside">
-                      <p>
-                        {last
-                          ? r.message
-                          : "検索時に公開一覧の取得を試みます。"}
-                      </p>
-                      {last && (r.status === "error" || r.partial) && (
-                        <button
-                          disabled={busy}
-                          onClick={() => run([last.q], r.source)}
+                  const ignored = last
+                    ? fields(last.q)
+                        .filter((k) => !r.applied.includes(k))
+                        .map((k) =>
+                          k === "fees" && !last.q.fees ? "管理費別" : labels[k],
+                        )
+                    : [];
+                  return (
+                    <details
+                      open={
+                        !last ||
+                        manual ||
+                        r.status !== "supported" ||
+                        !!filter ||
+                        !diff?.cards.length
+                      }
+                      key={filter + r.source + (last?.data.searchedAt || "")}
+                      className="site"
+                    >
+                      <summary>
+                        <span className={"logo l" + sourceIndex(r.source)}>
+                          <Building2 size={21} />
+                        </span>
+                        <h3>{r.source}</h3>
+                        <em
+                          className={
+                            r.partial || r.skipped ? "error" : r.status
+                          }
                         >
-                          このサイトだけ再試行
-                        </button>
-                      )}
-                      <div className="row">
-                        <small>
-                          {!last
-                            ? "検索前"
-                            : manual
-                              ? "外部への条件適用なし"
-                              : r.applied.length
-                                ? "一覧URLに指定：" +
-                                  r.applied.map((k) => labels[k]).join("・")
-                                : "適用なし"}
-                        </small>
-                        <a
-                          target="_blank"
-                          rel="noreferrer"
-                          href={r.sourceUrl ?? sites[r.source]}
-                        >
-                          {r.sourceUrl && r.sourceUrl !== sites[r.source]
-                            ? "検索元を開く"
-                            : "公式サイトを開く"}
-                          <ExternalLink size={14} />
-                        </a>
-                      </div>
-                      {diff && (
-                        <>
+                          {last
+                            ? r.partial
+                              ? "一部取得"
+                              : r.skipped
+                                ? "一部解析不可"
+                                : statuses[r.status]
+                            : "未検索"}
+                        </em>
+                        <b className="ml-auto">
+                          {!manual && r.status !== "supported"
+                            ? "—"
+                            : diff
+                              ? diff.cards.length + " 件"
+                              : "—"}
+                        </b>
+                        <ChevronDown size={17} />
+                      </summary>
+                      <div className="inside">
+                        <p>
+                          {last
+                            ? r.message
+                            : "検索時に公開一覧の取得を試みます。"}
+                        </p>
+                        {last?.q.fees && diff && diff.cards.length > 0 && (
                           <p>
-                            {ignored.length > 0 &&
-                              (r.status === "supported"
-                                ? "取得後に絞り込み："
-                                : "外部未適用：") + ignored.join("・")}
-                            {manual && "　登録物件にのみ全条件を適用"}
-                            {r.at && "　取得 " + time(r.at)}
+                            うち総額要確認{" "}
+                            {
+                              diff.cards.filter(
+                                ({ p }) => p.fee == null || p.rent == null,
+                              ).length
+                            }
+                            件
                           </p>
-                          <b>
-                            {diff.reason || "前回と比較"}
-                            {manual && "（手動登録分）"}
-                          </b>
-                          {!diff.cards.length &&
-                            (manual || r.status === "supported") && (
-                              <p>
-                                条件に合う{manual ? "登録" : ""}
-                                物件はありません。
-                              </p>
-                            )}
-                          <Results
-                            manual={manual}
-                            cards={[
-                              ...diff.cards,
-                              ...diff.missing.map((p) => ({
-                                p,
-                                label:
-                                  "今回の検索結果にありません（掲載終了は未確認）",
-                              })),
-                            ].filter(
-                              (c) => book.flags[c.p.url]?.status !== "非表示",
-                            )}
-                          />
-                        </>
-                      )}
-                    </div>
-                  </details>
-                );
-              })}
+                        )}
+                        {last && (r.status === "error" || r.partial) && (
+                          <button
+                            disabled={busy}
+                            onClick={() => run([last.q], r.source)}
+                          >
+                            このサイトだけ再試行
+                          </button>
+                        )}
+                        <div className="row">
+                          <small>
+                            {!last
+                              ? "検索前"
+                              : manual
+                                ? "外部への条件適用なし"
+                                : r.applied.length
+                                  ? "一覧URLに指定：" +
+                                    r.applied.map((k) => labels[k]).join("・")
+                                  : "適用なし"}
+                          </small>
+                          <a
+                            target="_blank"
+                            rel="noreferrer"
+                            href={r.sourceUrl ?? sites[r.source]}
+                          >
+                            {r.sourceUrl && r.sourceUrl !== sites[r.source]
+                              ? "検索元を開く"
+                              : "公式サイトを開く"}
+                            <ExternalLink size={14} />
+                          </a>
+                        </div>
+                        {diff && (
+                          <>
+                            <p>
+                              {ignored.length > 0 &&
+                                (r.status === "supported"
+                                  ? "取得後に絞り込み："
+                                  : "外部未適用：") + ignored.join("・")}
+                              {manual && "　登録物件にのみ全条件を適用"}
+                              {r.at && "　取得 " + time(r.at)}
+                            </p>
+                            <b>
+                              {diff.reason || "前回と比較"}
+                              {manual && "（手動登録分）"}
+                            </b>
+                            {!diff.cards.length &&
+                              (manual || r.status === "supported") && (
+                                <p>
+                                  {r.partial || r.skipped
+                                    ? "取得できた範囲で"
+                                    : ""}
+                                  条件に合う{manual ? "登録" : ""}
+                                  物件はありません。
+                                </p>
+                              )}
+                            <Results
+                              manual={manual}
+                              cards={[
+                                ...diff.cards,
+                                ...diff.missing.map((p) => ({
+                                  p,
+                                  label:
+                                    "今回の検索結果にありません（掲載終了は未確認）",
+                                })),
+                              ].filter(
+                                (c) => book.flags[c.p.url]?.status !== "非表示",
+                              )}
+                            />
+                          </>
+                        )}
+                      </div>
+                    </details>
+                  );
+                })}
+            </scope.Provider>
             <div className="panel mt-5">
               <h2>
                 <Bookmark />
