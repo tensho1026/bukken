@@ -1,7 +1,7 @@
-import { sites } from "../../../lib/sources/types";
+import { sites, source } from "../../../lib/sources/types";
 import { query } from "../../../lib/sources/types";
-import { search } from "../../../lib/sources";
-export const maxDuration = 30;
+import { search, adapters } from "../../../lib/sources";
+export const maxDuration = 60;
 export async function POST(req: Request) {
   const reply = (data: unknown, status = 200) =>
     Response.json(data, {
@@ -44,7 +44,15 @@ export async function POST(req: Request) {
       { message: "検索条件が不正です。金額や文字数を確認してください。" },
       400,
     );
-  const results = (await search(input.data)).map((row) => ({
+  const target = new URL(req.url).searchParams.get("source");
+  if (target && !source.safeParse(target).success)
+    return reply({ message: "対象が不正です。" }, 400);
+  const results = (
+    await search(
+      input.data,
+      adapters.filter((a) => !target || a.source === target),
+    )
+  ).map((row) => ({
     ...row,
     sourceUrl: row.sourceUrl ?? sites[row.source],
   }));

@@ -60,15 +60,17 @@ export function compare(now: Snapshot, prev: Snapshot | undefined, r: Result) {
     s?.status === "supported" || s?.status === "manual";
   const reason = !ok(r)
     ? "比較不能（今回未取得）"
-    : !prev
-      ? "初回取得"
-      : key(now.q) !== key(prev.q)
-        ? "比較不能（検索条件が変更されました）"
-        : !ok(prior) || prior?.status !== r.status
-          ? "比較不能（前回未取得または取得方法が異なります）"
-          : [...prior.applied].sort().join() !== [...r.applied].sort().join()
-            ? "比較不能（適用条件が異なります）"
-            : "";
+    : r.partial || prior?.partial
+      ? "比較不能（一部ページ未取得）"
+      : !prev
+        ? "初回取得"
+        : key(now.q) !== key(prev.q)
+          ? "比較不能（検索条件が変更されました）"
+          : !ok(prior) || prior?.status !== r.status
+            ? "比較不能（前回未取得または取得方法が異なります）"
+            : [...prior.applied].sort().join() !== [...r.applied].sort().join()
+              ? "比較不能（適用条件が異なります）"
+              : "";
   const old = new Map(
     (reason ? [] : (prev?.rows ?? []))
       .filter((p) => p.source === r.source)

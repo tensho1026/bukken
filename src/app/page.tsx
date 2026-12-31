@@ -33,7 +33,16 @@ import {
 import { saved, matches, compare, type State } from "../lib/history";
 import Skyline from "./skyline";
 import { supportedCities } from "../lib/sources/routes";
-const storage = "sumai:v1";
+import { Actions, Compare, Settings, Presets, Board } from "./dashboard";
+import {
+  useBook,
+  persist,
+  restore as readState,
+  erase,
+  execute,
+} from "../lib/store";
+import { key } from "../lib/history";
+
 const layouts = [
   "1R",
   "1K",
@@ -64,6 +73,7 @@ const features = [
 ];
 const labels = {
   localOnly: "登録物件のみ",
+  pages: "最大ページ数",
   areas: "エリア",
   city: "市区町村",
   stations: "駅・沿線",
@@ -87,7 +97,7 @@ const time = (t: string) =>
   new Date(t).toLocaleString("ja-JP", { hour12: false });
 function fields(q: Query) {
   return (Object.keys(labels) as (keyof Query)[]).filter((k) =>
-    k === "localOnly"
+    k === "localOnly" || k === "pages"
       ? false
       : k === "fees"
         ? q.min != null || q.max != null
@@ -194,6 +204,27 @@ function Shared({ item, q }: { item?: Property; q?: Query }) {
     </>
   );
 }
+function Results({
+  cards,
+  manual,
+}: {
+  cards: { p: Property; label: string }[];
+  manual: boolean;
+}) {
+  const [limit, more] = useState(10);
+  return (
+    <>
+      {cards.slice(0, limit).map(({ p, label }) => (
+        <Card key={p.url} p={p} label={label} manual={manual} />
+      ))}
+      {limit < cards.length && (
+        <button className="mt-4" onClick={() => more(limit + 10)}>
+          さらに表示（残り{cards.length - limit}件）
+        </button>
+      )}
+    </>
+  );
+}
 function Card({
   p,
   label,
@@ -210,6 +241,8 @@ function Card({
     ["住所", p.address],
     ["最寄駅", p.station],
     ["駅徒歩", p.walk, "分"],
+    ["所在階", p.floor, "階"],
+    ["部屋番号", p.roomNo],
     ["間取り", p.layout],
     ["専有面積", p.size, "㎡"],
     ["築年数", p.age, "年"],
@@ -218,6 +251,24 @@ function Card({
   ];
   return (
     <article>
+      {p.photos?.length ? (
+        <details className="tools">
+          <summary>掲載画像を表示（掲載元へ接続）</summary>
+          <div className="flex gap-2">
+            {p.photos.map((url) => (
+              <img
+                key={url}
+                loading="lazy"
+                className="w-[46%] object-contain max-h-44"
+                src={url}
+                alt="掲載元の写真・図面"
+                referrerPolicy="no-referrer"
+                onError={(e) => (e.currentTarget.alt = "画像を取得できません")}
+              />
+            ))}
+          </div>
+        </details>
+      ) : null}
       {label && <strong className="accent">{label}</strong>}
       <h4>
         {p.name || "物件名：情報なし"}　
@@ -239,6 +290,7 @@ function Card({
       <a href={p.url} target="_blank" rel="noreferrer">
         元サイトで物件を見る ↗　{p.url}
       </a>
+      <Actions p={p} />
     </article>
   );
 }
@@ -292,7 +344,7 @@ function Editor({
             done([parsed.data, ...rest]);
           } catch {
             setError(
-              "3サイトの物件詳細URL（https）と入力値を確認してください。",
+              "4サイトの物件詳細URL（https）と入力値を確認してください。",
             );
           }
         }}
@@ -384,6 +436,7 @@ const idle: Result[] = source.options.map((source) => ({
     "新着お知らせメールで希望条件に合う物件を確認できます。",
     "公式サイトで検索条件を保存し、新着通知を設定できます。",
     "公式サイトで確認した物件をURLから登録できます。",
+    "CHINTAI",
   ][sourceIndex(source)],
   properties: [],
   applied: [],
@@ -404,35 +457,62 @@ export default function Page() {
   const lock = useRef(false);
   const form = useRef<HTMLFormElement>(null);
   const { items, last, previous } = state;
+  const book = useBook((s) => s.data),
+    fault = useBook((s) => s.fault);
+  const [progress, report] = useState("");
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(storage);
-      if (raw !== null) {
-        const data = saved.parse(JSON.parse(raw));
-        set(data);
-        restore(data.last?.q ?? empty);
-      }
-    } catch {
-      warn(
-        "保存データを読み込めません。破損またはブラウザの保存制限のため、前回比較はできません。",
+    let mounted = true;
+    readState()
+      .then((data) => {
+        if (data && mounted) {
+          set(data);
+          restore(data.last?.q ?? empty);
+        }
+      })
+      .catch(() => {
+        if (mounted)
+          warn(
+            "保存データを読み込めません。破損または保存制限のため比較できません。",
+          );
+      })
+      .finally(() => {
+        if (mounted) readySet(true);
+      });
+    function open(e: Event) {
+      const b = useBook.getState().data;
+      const last = b.archive.find(
+        (x) => x.data.searchedAt === (e as CustomEvent).detail,
       );
-    } finally {
-      readySet(true);
+      if (!last || lock.current) return;
+      set((state) => ({
+        ...state,
+        last,
+        previous: b.archive.find(
+          (x) =>
+            x.data.searchedAt < last.data.searchedAt &&
+            key(x.q) === key(last.q),
+        ),
+      }));
+      restore(last.q);
+      reset((v) => v + 1);
+      select("");
     }
+    window.addEventListener("open-search", open);
+    return () => {
+      mounted = false;
+      window.removeEventListener("open-search", open);
+    };
   }, []);
   function save(next: State) {
     set(next);
-    try {
-      localStorage.setItem(storage, JSON.stringify(next));
-      warn("");
-    } catch {
-      warn("ブラウザに保存できません。現在の変更は再読み込みで失われます。");
-    }
+    persist(next);
+    warn("");
   }
-  function clear() {
-    if (!confirm("登録物件と検索履歴をこのブラウザから削除しますか？")) return;
+  async function clear() {
+    if (!confirm("登録物件・設定・検索履歴をこのブラウザから削除しますか？"))
+      return;
     try {
-      localStorage.removeItem(storage);
+      await erase();
       warn("");
     } catch {
       warn("ブラウザから削除できませんでした。");
@@ -442,13 +522,15 @@ export default function Page() {
     reset((v) => v + 1);
     error("");
     select("");
+    report("");
   }
-  async function run() {
-    if (lock.current || !form.current) return;
+  function input(): Query | undefined {
+    if (!form.current) return;
     const { multi, number, str, all, common } = fieldData(form.current);
     const parsed = query.safeParse({
       ...common,
       localOnly: !!str("localOnly"),
+      pages: number("pages"),
       areas: multi("areas"),
       city: str("city"),
       stations: multi("stations"),
@@ -457,35 +539,46 @@ export default function Page() {
       max: number("max"),
       fees: !!str("fees"),
     });
-    if (!parsed.success)
-      return error(
-        "家賃の下限・上限や入力値を確認してください。各項目は120文字、複数指定は30件までです。",
-      );
-    const q = parsed.data;
+    if (!parsed.success) {
+      error("入力値や家賃の上限・下限を確認してください。");
+      return;
+    }
+    error("");
+    return parsed.data;
+  }
+  async function run(batch?: Query[], retry?: Source, force = false) {
+    if (lock.current) return;
+    const qs = batch ?? [input()];
+    if (!qs.length || !qs[0]) return;
     lock.current = true;
     loading(true);
     error("");
+    let current = state,
+      failed = 0;
     try {
-      const res = await fetch("/api/search", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(q),
-        signal: AbortSignal.timeout(25000),
-      });
-      if (!res.ok) throw Error();
-      const data = response.parse(await res.json());
-      const rows = data.results.flatMap((r) =>
-        r.status === "manual"
-          ? items.filter((p) => p.source === r.source && matches(p, q))
-          : r.properties,
-      );
-      save({ items, last: { q, data, rows }, previous: last });
+      for (const [i, q] of qs.entries()) {
+        if (!q) continue;
+        if (i && !q.localOnly) {
+          report("次の検索まで待機中…");
+          await new Promise((r) => setTimeout(r, 5200));
+        }
+        report("検索中 " + (i + 1) + " / " + qs.length);
+        if (batch) {
+          restore(q);
+          reset((v) => v + 1);
+        }
+        try {
+          current = await execute(q, current, retry, force);
+          save(current);
+        } catch {
+          failed++;
+        }
+      }
+      if (failed)
+        error(failed + "件の検索に失敗しました。前の結果は保持されています。");
+      report(qs.length > 1 ? "検索完了。各結果は検索履歴から開けます。" : "");
       if (window.innerWidth < 900)
         document.getElementById("results")?.scrollIntoView();
-    } catch {
-      error(
-        "検索に失敗しました。通信状態を確認して再試行してください。前回の結果は維持されます。",
-      );
     } finally {
       lock.current = false;
       loading(false);
@@ -538,11 +631,12 @@ export default function Page() {
           <div>
             <h1>賃貸物件を探す</h1>
             <p>
-              3サイトの公開一覧をまとめて検索し、前回からの変化を確認できます。
+              4サイトの公開一覧をまとめて検索し、前回からの変化を確認できます。
             </p>
           </div>
           <Skyline />
         </div>
+        {fault && <p role="alert">{fault}</p>}{" "}
         {warning && <p role="alert">{warning}</p>}
         <div className="grid gap-7 min-[900px]:grid-cols-[345px_minmax(0,1fr)] items-start">
           <form
@@ -579,6 +673,16 @@ export default function Page() {
                   defaultChecked={defaults.localOnly}
                 />
                 登録物件だけを検索
+              </label>
+              <label>
+                サイトごとの最大取得ページ数
+                <select name="pages" defaultValue={defaults.pages}>
+                  {[1, 2, 3].map((n) => (
+                    <option key={n} value={n}>
+                      {n}ページ
+                    </option>
+                  ))}
+                </select>
               </label>
               <label>
                 <span>
@@ -665,6 +769,18 @@ export default function Page() {
             </div>
           </form>
           <section id="results" aria-live="polite" className="min-w-0">
+            <Presets
+              read={input}
+              busy={busy || !ready}
+              run={run}
+              apply={(q) => {
+                restore(q);
+                reset((v) => v + 1);
+              }}
+            />
+            <Settings />
+            <Compare />
+            {progress && <p role="status">{progress}</p>}
             <div className="row">
               <h2>
                 検索結果{" "}
@@ -690,6 +806,10 @@ export default function Page() {
                 開始 {time(last.data.searchedAt)}
                 <br />
                 検索条件　{summary(last.q)}
+                {!last.q.localOnly &&
+                  " ／ 最大" +
+                    last.q.pages +
+                    "ページ（同条件は15秒キャッシュ）"}
               </p>
             )}
             {pending && (
@@ -714,7 +834,7 @@ export default function Page() {
                 <b>
                   {last?.q.localOnly
                     ? "登録物件を検索しました"
-                    : "公開一覧の先頭ページが検索対象です"}
+                    : "公開一覧から検索します"}
                 </b>
                 <p>
                   {last?.q.localOnly
@@ -725,6 +845,27 @@ export default function Page() {
                 </p>
               </div>
             </div>
+            {last && !last.q.localOnly && (
+              <button
+                disabled={busy}
+                className="mt-2"
+                onClick={() => run([last.q], undefined, true)}
+              >
+                キャッシュを使わず再取得
+              </button>
+            )}
+            <Board
+              state={state}
+              filter={filter}
+              render={(p, label) => (
+                <Card
+                  key={p.url}
+                  p={p}
+                  label={label}
+                  manual={!!last?.q.localOnly}
+                />
+              )}
+            />
             {(last?.data.results ?? idle)
               .filter((r) => !filter || filter === r.source)
               .map((r) => {
@@ -773,6 +914,14 @@ export default function Page() {
                           ? r.message
                           : "検索時に公開一覧の取得を試みます。"}
                       </p>
+                      {last && (r.status === "error" || r.partial) && (
+                        <button
+                          disabled={busy}
+                          onClick={() => run([last.q], r.source)}
+                        >
+                          このサイトだけ再試行
+                        </button>
+                      )}
                       <div className="row">
                         <small>
                           {!last
@@ -816,22 +965,19 @@ export default function Page() {
                                 物件はありません。
                               </p>
                             )}
-                          {diff.cards.map(({ p, label }) => (
-                            <Card
-                              manual={manual}
-                              key={p.url}
-                              p={p}
-                              label={label}
-                            />
-                          ))}
-                          {diff.missing.map((p) => (
-                            <Card
-                              manual={manual}
-                              key={p.url}
-                              p={p}
-                              label="今回の検索結果にありません（掲載終了は未確認）"
-                            />
-                          ))}
+                          <Results
+                            manual={manual}
+                            cards={[
+                              ...diff.cards,
+                              ...diff.missing.map((p) => ({
+                                p,
+                                label:
+                                  "今回の検索結果にありません（掲載終了は未確認）",
+                              })),
+                            ].filter(
+                              (c) => book.flags[c.p.url]?.status !== "非表示",
+                            )}
+                          />
                         </>
                       )}
                     </div>

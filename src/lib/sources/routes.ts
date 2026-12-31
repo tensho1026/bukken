@@ -54,7 +54,17 @@ export function plan(source: Source, q: Query) {
       ? stationPages.get(names[0].replace(/駅$/, ""))
       : undefined;
   let path = "/chintai/" + pref + "/" + slug + "-city/list/";
-  if (source === "SUUMO") {
+  if (source === "CHINTAI") {
+    const index = Object.keys(tokyo).indexOf(city);
+    const code =
+      index >= 0
+        ? 13101 + index
+        : [
+            13208, 13204, 13203, 13201, 13209, 13206, 13202, 11203, 12203,
+            12204,
+          ][Object.keys(cities).indexOf(city)];
+    path = "/list/area/" + pref + "/" + code + "/";
+  } else if (source === "SUUMO") {
     path =
       "/chintai/" +
       pref +
@@ -104,7 +114,11 @@ export function plan(source: Source, q: Query) {
       (station ? station[1] + "-st" : slug + "-city") +
       "/list/";
   }
-  if (station && source !== "アットホーム" && q.stations.length)
+  if (
+    station &&
+    (source === "SUUMO" || source === "LIFULL HOME’S") &&
+    q.stations.length
+  )
     applied.push("stations");
   return { url: new URL(path, sites[source]).href, applied };
 }

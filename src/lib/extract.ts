@@ -7,7 +7,14 @@ import {
   type Query,
 } from "./sources/types";
 
-const formats = {
+export const formats = {
+  CHINTAI: {
+    path: /^\/detail\/bk\/[a-z0-9]+\/?$/i,
+    building: ".c-building",
+    room: ".c-cassette-list",
+    price: ".c-cassette-list__price-main",
+    fee: ".c-cassette-list__price-sub",
+  },
   SUUMO: {
     path: /^\/chintai\/jnc_[0-9]+\/?$|^\/chintai\/bc_[0-9]+\/?$/,
     building: ".cassetteitem,.property_unit",
@@ -18,7 +25,7 @@ const formats = {
   "LIFULL HOME’S": {
     path: /^\/chintai\/(?:room\/[a-z0-9_-]+|b-\d+)\/?$/i,
     building:
-      ".mod-mergeBuilding,.mod-mergeBuilding--rent,.prg-building,.mod-building",
+      ".mod-mergeBuilding,.mod-mergeBuilding--rent,div.prg-building,.mod-building",
     room: "tr,.mod-mergeBuilding--room,.prg-room,.unit",
     price: ".price .num,.priceLabel,.rent,.price",
     fee: ".management,.manageFee,.managementFee",
@@ -129,11 +136,12 @@ export function extract(source: Source, html: string, at: string, q?: Query) {
               Number(s.match(/徒?歩\s*(\d+)分/)?.[1]) <= q.walk)),
       ) ||
       first(
-        ".cassetteitem_detail-col2 .cassetteitem_detail-text,.prg-stationText,td.traffic,.access,.station",
+        ".c-building__meta-text,.cassetteitem_detail-col2 .cassetteitem_detail-text,.prg-stationText,td.traffic,.access,.station",
       ) ||
       labeled("交通") ||
       info.match(/[^\s]{1,40}駅\s*徒歩\s*\d+分/)?.[0];
     const address =
+      text(parent.find(".c-building__meta-text").eq(1)) ||
       first(".cassetteitem_detail-col1,td.address,span.address,.location") ||
       labeled("所在地") ||
       info.match(
@@ -141,25 +149,62 @@ export function extract(source: Source, html: string, at: string, q?: Query) {
       )?.[0];
     const age = ageInfo.match(/築\s*(\d+)\s*年/)?.[1];
     const floor = Number(
-      (source === "SUUMO" ? text(room.find("td").eq(2)) : cell(".floar")).match(
-        /^(\d+)階/,
-      )?.[1],
+      (source === "SUUMO"
+        ? text(room.find("td").eq(2))
+        : source === "CHINTAI"
+          ? cell(".c-cassette-list__room").split("号室").pop()!.trim()
+          : cell(".floar")
+      ).match(/^(\d+)階/)?.[1],
     );
     const featureSelector =
-      ".cassetteitem_tag,.feature,.equipment,.specTag,.tag";
+      ".c-cassette-list__tag,.cassetteitem_tag,.feature,.equipment,.specTag,.tag";
+    const photos = [
+      ...new Set(
+        [
+          parent
+            .find(
+              ".cassetteitem-detail img,.c-building__thumb img,.prg-lazy-display",
+            )
+            .first(),
+          room.find("img").first(),
+        ]
+          .map(
+            (img) =>
+              img.attr("data-original") ||
+              img.attr("rel") ||
+              img.attr("src") ||
+              "",
+          )
+          .filter(
+            (v) =>
+              v.length < 2048 &&
+              /^https:\/\/(?:img\d+\.suumo\.com|image\d*\.homes\.jp|img\.chintai\.net)\//.test(
+                v,
+              ),
+          ),
+      ),
+    ];
     const p = property.safeParse({
+      photos,
+      floor: Number.isFinite(floor) ? floor : undefined,
+      roomNo: cell(".c-cassette-list__room-num,.roomNumber") || undefined,
       source,
       url,
       at,
       rent,
       name: first(
-        ".cassetteitem_content-title,.property_unit-title,.buildingName,.property-name,.bukkenName,.title",
+        ".c-building__name,.cassetteitem_content-title,.property_unit-title,.buildingName,.property-name,.bukkenName,.title",
       )?.slice(0, 120),
-      fee: ["なし", "無"].includes(feeText) ? 0 : yen(feeText),
+      fee:
+        ["なし", "無"].includes(feeText) || feeText.includes("管理費等なし")
+          ? 0
+          : yen(feeText),
       deposit:
+        text(room.find(".c-cassette-list__deposit-text").first()) ||
         cell(".cassetteitem_price--deposit,.deposit") ||
         (terms?.length === 4 ? terms[0] : undefined),
       gift:
+        text(room.find(".c-cassette-list__deposit-text").eq(1)) ||
         cell(".cassetteitem_price--gratuity,.keyMoney") ||
         (terms?.length === 4 ? terms[1] : undefined),
       address: address?.slice(0, 120),
@@ -179,7 +224,7 @@ export function extract(source: Source, html: string, at: string, q?: Query) {
           ...room
             .find(featureSelector)
             .toArray()
-            .map((e) => text($(e)))
+            .map((e) => text($(e)).replace(/^#/, ""))
             .filter((s) => s && s.length <= 120),
         ]),
       ].slice(0, 30),

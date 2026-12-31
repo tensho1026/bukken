@@ -1,0 +1,25 @@
+name: Verify rental search
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Test HTTP and browser flows with local fixtures
+        run: |
+          npm start -- -H 127.0.0.1 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:3000/ >/dev/null
+          npm run test:api
+          CHROME_PATH="$(command -v google-chrome)" npm run test:ui

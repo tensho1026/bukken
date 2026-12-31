@@ -3,6 +3,7 @@ export const sites = {
   SUUMO: "https://suumo.jp/",
   "LIFULL HOME’S": "https://www.homes.co.jp/",
   アットホーム: "https://www.athome.co.jp/",
+  CHINTAI: "https://www.chintai.net/",
 };
 export const source = z.enum(
   Object.keys(sites) as [keyof typeof sites, ...(keyof typeof sites)[]],
@@ -15,6 +16,7 @@ const size = z.number().positive().max(100000).optional();
 export const query = z
   .strictObject({
     areas: list,
+    pages: z.number().int().min(1).max(3).default(1),
     localOnly: z.boolean().default(false),
     city: word.optional(),
     stations: list,
@@ -35,6 +37,21 @@ export const property = z
     source,
     url: z.url().max(2048),
     name: word.optional(),
+    floor: num,
+    roomNo: word.optional(),
+    photos: z
+      .array(
+        z
+          .url()
+          .max(2048)
+          .refine((s) =>
+            /^https:\/\/(?:img\d+\.suumo\.com|image\d*\.homes\.jp|img\.chintai\.net)\//.test(
+              s,
+            ),
+          ),
+      )
+      .max(2)
+      .optional(),
     rent: num,
     fee: num,
     deposit: word.optional(),
@@ -68,6 +85,8 @@ export const result = z
     source,
     status: z.enum(["manual", "supported", "unavailable", "error"]),
     message: word,
+    partial: z.boolean().optional(),
+    pagesRead: num,
     sourceUrl: z.url().optional(),
     properties: z.array(property),
     applied: z.array(query.keyof()),
@@ -88,7 +107,8 @@ export const response = z.object({
   completedAt: z.iso.datetime(),
   results: z
     .array(result)
-    .length(source.options.length)
+    .min(1)
+    .max(source.options.length)
     .refine((rows) => new Set(rows.map((r) => r.source)).size === rows.length),
 });
 export type Adapter = {

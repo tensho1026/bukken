@@ -5,14 +5,14 @@ import { type Source, type Adapter, type Result, sites, manual } from "./types";
 import { load } from "cheerio/slim";
 import { plan, equipment } from "./routes";
 
-const agent = "SumaiNote";
+export const agent = "SumaiNote";
 const policies = new Map<
   Source,
   { until: number; policy: ReturnType<typeof robots> }
 >();
-const nextRequest = new Map<Source, number>();
+export const nextRequest = new Map<Source, number>();
 class Issue extends Error {}
-async function read(url: string, signal: AbortSignal, isPolicy = false) {
+export async function read(url: string, signal: AbortSignal, isPolicy = false) {
   const res = await fetch(url, {
     signal,
     redirect: "manual",
@@ -112,52 +112,111 @@ export function publicList(source: Source): Adapter {
             "自動アクセス方針により取得を停止しました。",
             "unavailable",
           );
-        const html = await read(route.url, signal);
-        if (
-          /<title[^>]*>[^<]*(認証|captcha|access denied|just a moment|ロボット)/i.test(
-            html,
-          )
-        )
-          return failure("認証ページが表示されたため停止しました。");
-        const at = new Date().toISOString();
-        let parsed;
-        try {
-          parsed = extract(source, html, at, q);
-        } catch {
-          return failure(
-            "物件一覧を解析できません。ページ構成の変更またはアクセス制限の可能性があります。",
-          );
+        const collected = new Map<string, Result["properties"][number]>();
+        let pagesRead = 0,
+          skipped = 0,
+          partial = false;
+        const seen = new Set<string>();
+        for (let page = 1; page <= q.pages; page++) {
+          const url = new URL(route.url);
+          if (page > 1)
+            url.searchParams.set(
+              source === "CHINTAI" ? "p" : "page",
+              String(page),
+            );
+          if (!policy.isAllowed(url.href, agent)) {
+            partial = true;
+            break;
+          }
+          try {
+            if (page > 1)
+              await new Promise((resolve) => setTimeout(resolve, 1200));
+            const html = await read(url.href, signal);
+            if (
+              /<title[^>]*>[^<]*(認証|captcha|access denied|just a moment|ロボット)/i.test(
+                html,
+              )
+            )
+              throw new Issue("認証ページのため停止しました。");
+            const at = new Date().toISOString();
+            let parsed;
+            try {
+              parsed = extract(source, html, at, q);
+            } catch {
+              throw new Issue(
+                "物件一覧を解析できません。構成変更やアクセス制限の可能性があります。",
+              );
+            }
+            const $ = load(html);
+            const checked =
+              source === "SUUMO"
+                ? $('input[name="tc"][checked]')
+                    .toArray()
+                    .map((el) => el.attribs.value)
+                : [];
+            const conditions = {
+              ...q,
+              features: q.features.filter(
+                (v) => !checked.includes(equipment.get(v) ?? "!"),
+              ),
+            };
+            if (
+              page > 1 &&
+              parsed.rows.length &&
+              parsed.rows.every((p) => seen.has(p.url))
+            ) {
+              partial = true;
+              break;
+            }
+            pagesRead++;
+            skipped += parsed.skipped;
+            for (const p of parsed.rows) {
+              seen.add(p.url);
+              if (matches(p, conditions)) collected.set(p.url, p);
+            }
+            const hasNext = $("a[href],link[rel=next]")
+              .toArray()
+              .some((el) => {
+                const href = el.attribs.href;
+                if (!href || !URL.canParse(href, url)) return false;
+                const next = new URL(href, url);
+                return (
+                  next.origin === url.origin &&
+                  next.pathname === url.pathname &&
+                  next.searchParams.get(source === "CHINTAI" ? "p" : "page") ===
+                    String(page + 1)
+                );
+              });
+            if (!hasNext) break;
+          } catch (error) {
+            if (error instanceof Issue && error.message.includes("頻度"))
+              delay = 60000;
+            if (!pagesRead) throw error;
+            partial = true;
+            break;
+          }
         }
-        const checked =
-          source === "SUUMO" && q.features.length
-            ? load(html)('input[name="tc"][checked]')
-                .toArray()
-                .map((el) => el.attribs.value)
-            : [];
-        const conditions = {
-          ...q,
-          features: q.features.filter(
-            (v) => !checked.includes(equipment.get(v) ?? "!"),
-          ),
-        };
-        const properties = parsed.rows.filter((p) => matches(p, conditions));
+        const properties = [...collected.values()].slice(0, 300);
         return {
           source,
           status: "supported",
-          at,
+          at: new Date().toISOString(),
           properties,
+          pagesRead,
+          partial: partial || collected.size > 300,
           applied: route.applied,
           sourceUrl: route.url,
           message:
-            "公開一覧の先頭ページから" +
-            parsed.rows.length +
-            "件を読み込み、条件に一致した" +
+            pagesRead +
+            "ページ・" +
+            seen.size +
+            "件を確認、" +
             properties.length +
-            "件を表示。" +
-            (parsed.skipped ? "一部は解析できませんでした。" : "") +
-            (q.features.length
-              ? "設備が確認できない物件は除外しています。"
-              : ""),
+            "件が一致。" +
+            (partial ? "一部ページの取得に失敗。" : "") +
+            (skipped ? "一部解析不可。" : "") +
+            (collected.size > 300 ? "先頭300件のみ表示。" : "") +
+            (q.features.length ? "設備不明の物件を除外。" : ""),
         };
       } catch (e) {
         if (e instanceof Issue) {

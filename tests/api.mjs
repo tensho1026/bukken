@@ -18,7 +18,7 @@ for (const [input, expected, mime = "application/json"] of [
   assert.equal(r.status, expected);
   const body = await r.json();
   if (expected === 200) {
-    assert.equal(body.results.length, 3);
+    assert.equal(body.results.length, 4);
     assert.ok(
       body.results.every(
         (s) =>
@@ -30,4 +30,37 @@ for (const [input, expected, mime = "application/json"] of [
     assert.ok(Date.parse(body.completedAt) >= Date.parse(body.searchedAt));
     assert.match(r.headers.get("cache-control"), /no-store/);
   }
+}
+for (const [path, input, status] of [
+  ["location", { address: "" }, 400],
+  ["location", { address: "東京都", url: "http://localhost/" }, 400],
+  ["search?source=unknown", {}, 400],
+  ["search?source=SUUMO", { localOnly: true }, 200],
+  ["search", { pages: 0 }, 400],
+  ["search", { pages: 4 }, 400],
+  ["search", { pages: 1.5 }, 400],
+  [
+    "detail",
+    { source: "SUUMO", url: "https://suumo.jp.example.org/chintai/jnc_123/" },
+    400,
+  ],
+  [
+    "detail",
+    { source: "SUUMO", url: "https://suumo.jp/chintai/jnc_123/?x=1" },
+    400,
+  ],
+  ["detail", { source: "SUUMO", url: "https://suumo.jp/login/" }, 400],
+  ["detail", { source: "SUUMO", url: "http://localhost/" }, 400],
+]) {
+  const r = await fetch("http://127.0.0.1:3000/api/" + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  assert.equal(r.status, status);
+  if (status === 200)
+    assert.deepEqual(
+      (await r.json()).results.map((x) => x.source),
+      ["SUUMO"],
+    );
 }

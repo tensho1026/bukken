@@ -69,8 +69,9 @@ test("parallel HTML results, cost filter, challenge, request throttling", async 
       ["supported", 0],
       ["supported", 1],
       ["error", 0],
+      ["error", 0],
     ],
   );
   assert.ok((await search(q)).every((r) => r.status === "error"));
-  assert.equal(spy.mock.callCount(), 6);
+  assert.equal(spy.mock.callCount(), 8);
 });

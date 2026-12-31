@@ -1,11 +1,13 @@
+import chintai from "./chintai";
 import suumo from "./suumo";
 import homes from "./homes";
 import athome from "./athome";
 import { type Adapter, type Query, type Result, result } from "./types";
+export const adapters = [suumo, homes, athome, chintai];
 export function search(
   q: Query,
-  adapters: Adapter[] = [suumo, homes, athome],
-  ms = 20000,
+  adapters: Adapter[] = [suumo, homes, athome, chintai],
+  ms = 42000,
 ) {
   return Promise.all(
     adapters.map(async (a): Promise<Result> => {
