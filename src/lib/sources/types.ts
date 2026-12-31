@@ -1,0 +1,99 @@
+import { z } from "zod";
+export const sites = {
+  SUUMO: "https://suumo.jp/",
+  "LIFULL HOME’S": "https://www.homes.co.jp/",
+  アットホーム: "https://www.athome.co.jp/",
+};
+export const source = z.enum(
+  Object.keys(sites) as [keyof typeof sites, ...(keyof typeof sites)[]],
+);
+export type Source = z.infer<typeof source>;
+const word = z.string().trim().min(1).max(120);
+const list = z.array(word).max(30).default([]);
+const num = z.number().int().min(0).max(99999999).optional();
+const size = z.number().positive().max(100000).optional();
+export const query = z
+  .strictObject({
+    areas: list,
+    city: word.optional(),
+    stations: list,
+    min: num,
+    max: num,
+    fees: z.boolean().default(false),
+    layouts: list,
+    size,
+    walk: num,
+    age: num,
+    kind: word.optional(),
+    features: list,
+  })
+  .refine((q) => q.min === undefined || q.max === undefined || q.min <= q.max);
+export type Query = z.infer<typeof query>;
+export const property = z
+  .strictObject({
+    source,
+    url: z.url().max(2048),
+    name: word.optional(),
+    rent: num,
+    fee: num,
+    deposit: word.optional(),
+    gift: word.optional(),
+    address: word.optional(),
+    station: word.optional(),
+    walk: num,
+    layout: word.optional(),
+    size,
+    age: num,
+    kind: word.optional(),
+    features: list,
+    at: z.iso.datetime(),
+  })
+  .refine((p) => {
+    if (!URL.canParse(p.url)) return false;
+    const url = new URL(p.url);
+    return (
+      url.protocol === "https:" &&
+      url.origin === new URL(sites[p.source]).origin &&
+      !url.username &&
+      !url.password &&
+      url.pathname !== "/" &&
+      !url.search &&
+      !url.hash
+    );
+  });
+export type Property = z.infer<typeof property>;
+export const result = z
+  .object({
+    source,
+    status: z.enum(["manual", "supported", "unavailable", "error"]),
+    message: word,
+    properties: z.array(property),
+    applied: z.array(query.keyof()),
+    at: z.iso.datetime().optional(),
+  })
+  .refine((r) =>
+    r.status === "supported"
+      ? !!r.at && r.properties.every((p) => p.source === r.source)
+      : !r.properties.length,
+  );
+export type Result = z.infer<typeof result>;
+export const response = z.object({
+  searchedAt: z.iso.datetime(),
+  completedAt: z.iso.datetime(),
+  results: z
+    .array(result)
+    .length(source.options.length)
+    .refine((rows) => new Set(rows.map((r) => r.source)).size === rows.length),
+});
+export type Adapter = {
+  source: Source;
+  search: (q: Query, signal: AbortSignal) => Promise<Result>;
+};
+export function manual(source: Source, message: string): Adapter {
+  return {
+    source,
+    async search() {
+      return { source, status: "manual", message, properties: [], applied: [] };
+    },
+  };
+}

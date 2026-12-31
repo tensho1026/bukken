@@ -1,0 +1,42 @@
+import suumo from "./suumo";
+import homes from "./homes";
+import athome from "./athome";
+import { type Adapter, type Query, type Result, result } from "./types";
+export function search(
+  q: Query,
+  adapters: Adapter[] = [suumo, homes, athome],
+  ms = 6000,
+) {
+  return Promise.all(
+    adapters.map(async (a): Promise<Result> => {
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(new Error());
+          }, ms);
+        });
+        const row = result.parse(
+          await Promise.race([a.search(q, controller.signal), timeout]),
+        );
+        if (row.source !== a.source || row.status === "error")
+          throw new Error();
+        return row;
+      } catch {
+        return {
+          source: a.source,
+          status: "error",
+          message: controller.signal.aborted
+            ? "取得がタイムアウトしました。"
+            : "取得に失敗しました。時間をおいて再検索してください。",
+          applied: [],
+          properties: [],
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    }),
+  );
+}
