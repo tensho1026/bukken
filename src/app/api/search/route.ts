@@ -1,7 +1,7 @@
 import { sites } from "../../../lib/sources/types";
 import { query } from "../../../lib/sources/types";
 import { search } from "../../../lib/sources";
-export const maxDuration = 15;
+export const maxDuration = 30;
 export async function POST(req: Request) {
   const reply = (data: unknown, status = 200) =>
     Response.json(data, {
@@ -46,7 +46,7 @@ export async function POST(req: Request) {
     );
   const results = (await search(input.data)).map((row) => ({
     ...row,
-    sourceUrl: sites[row.source],
+    sourceUrl: row.sourceUrl ?? sites[row.source],
   }));
   return reply({ searchedAt, completedAt: new Date().toISOString(), results });
 }

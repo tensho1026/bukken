@@ -21,6 +21,7 @@ const { chromium } = require("playwright-core"),
     await p.evaluate(() => localStorage.setItem("sumai:v1", "{"));
     await p.reload();
     await p.waitForSelector("[role=alert]");
+    await p.check("[name=localOnly]");
     await click("物件を登録");
     const fill = (k, v) => p.fill("dialog [name=" + k + "]", v);
     await fill("url", "https://suumo.jp/chintai/test/?abc=1");

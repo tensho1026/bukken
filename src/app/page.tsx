@@ -32,6 +32,7 @@ import {
 } from "../lib/sources/types";
 import { saved, matches, compare, type State } from "../lib/history";
 import Skyline from "./skyline";
+import { supportedCities } from "../lib/sources/routes";
 const storage = "sumai:v1";
 const layouts = [
   "1R",
@@ -62,6 +63,7 @@ const features = [
   "ネット無料",
 ];
 const labels = {
+  localOnly: "登録物件のみ",
   areas: "エリア",
   city: "市区町村",
   stations: "駅・沿線",
@@ -85,11 +87,13 @@ const time = (t: string) =>
   new Date(t).toLocaleString("ja-JP", { hour12: false });
 function fields(q: Query) {
   return (Object.keys(labels) as (keyof Query)[]).filter((k) =>
-    k === "fees"
-      ? q.min != null || q.max != null
-      : Array.isArray(q[k])
-        ? q[k].length
-        : q[k] != null,
+    k === "localOnly"
+      ? false
+      : k === "fees"
+        ? q.min != null || q.max != null
+        : Array.isArray(q[k])
+          ? q[k].length
+          : q[k] != null,
   );
 }
 function summary(q: Query) {
@@ -444,6 +448,7 @@ export default function Page() {
     const { multi, number, str, all, common } = fieldData(form.current);
     const parsed = query.safeParse({
       ...common,
+      localOnly: !!str("localOnly"),
       areas: multi("areas"),
       city: str("city"),
       stations: multi("stations"),
@@ -465,7 +470,7 @@ export default function Page() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(q),
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(25000),
       });
       if (!res.ok) throw Error();
       const data = response.parse(await res.json());
@@ -486,9 +491,12 @@ export default function Page() {
       loading(false);
     }
   }
+  const visible =
+    last?.data.results.filter((r) => !filter || r.source === filter) ?? [];
   const pending =
     items.some(
       (p) =>
+        last?.q.localOnly &&
         !last?.rows.some((row) => row.url === p.url && row.at === p.at) &&
         last &&
         matches(p, last.q),
@@ -529,7 +537,9 @@ export default function Page() {
         <div className="hero">
           <div>
             <h1>賃貸物件を探す</h1>
-            <p>登録した物件をまとめて検索し、前回からの変化を確認できます。</p>
+            <p>
+              3サイトの公開一覧をまとめて検索し、前回からの変化を確認できます。
+            </p>
           </div>
           <Skyline />
         </div>
@@ -562,6 +572,14 @@ export default function Page() {
                   リセット
                 </button>
               </div>
+              <label className="flex gap-2 items-center">
+                <input
+                  type="checkbox"
+                  name="localOnly"
+                  defaultChecked={defaults.localOnly}
+                />
+                登録物件だけを検索
+              </label>
               <label>
                 <span>
                   <MapPin />
@@ -577,10 +595,17 @@ export default function Page() {
               <label>
                 市区町村
                 <input
+                  list="cities"
                   name="city"
                   defaultValue={defaults.city}
                   placeholder="例：大田区"
                 />
+                <datalist id="cities">
+                  {supportedCities.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
+                <small>東京23区など、候補から選択</small>
               </label>
               <label>
                 <span>
@@ -645,8 +670,13 @@ export default function Page() {
                 検索結果{" "}
                 <em>
                   {last
-                    ? last.rows.filter((p) => !filter || p.source === filter)
-                        .length + " 件"
+                    ? !visible.some(
+                        (r) =>
+                          r.status === "supported" || r.status === "manual",
+                      )
+                      ? "未取得"
+                      : last.rows.filter((p) => !filter || p.source === filter)
+                          .length + " 件"
                     : "検索前"}
                 </em>
               </h2>
@@ -681,9 +711,17 @@ export default function Page() {
             <div className="notice">
               <Info size={18} />
               <div>
-                <b>3サイトとも自動取得は未対応です</b>
+                <b>
+                  {last?.q.localOnly
+                    ? "登録物件を検索しました"
+                    : "公開一覧の先頭ページが検索対象です"}
+                </b>
                 <p>
-                  自動取得の許諾を確認できないため、登録物件のみを検索します。条件に必要な情報がない物件は除外します。
+                  {last?.q.localOnly
+                    ? "外部サイトへのアクセスはありません。"
+                    : last
+                      ? "サイト名を押すと物件一覧が開きます。条件の確認に必要な情報がない物件は除外しています。"
+                      : "市区町村を指定してください。各一覧を取得後、条件で絞り込みます。認証が必要なサイトは停止します。"}
                 </p>
               </div>
             </div>
@@ -692,16 +730,24 @@ export default function Page() {
               .map((r) => {
                 const diff = last && compare(last, previous, r);
                 const manual = r.status === "manual";
-                const count = items.filter((p) => p.source === r.source).length;
+
                 const ignored = last
                   ? fields(last.q)
                       .filter((k) => !r.applied.includes(k))
-                      .map((k) => labels[k])
+                      .map((k) =>
+                        k === "fees" && !last.q.fees ? "管理費別" : labels[k],
+                      )
                   : [];
                 return (
                   <details
-                    open
-                    key={r.source + (last?.data.searchedAt || "")}
+                    open={
+                      !last ||
+                      manual ||
+                      r.status !== "supported" ||
+                      !!filter ||
+                      !diff?.cards.length
+                    }
+                    key={filter + r.source + (last?.data.searchedAt || "")}
                     className="site"
                   >
                     <summary>
@@ -709,31 +755,43 @@ export default function Page() {
                         <Building2 size={21} />
                       </span>
                       <h3>{r.source}</h3>
-                      <em className={r.status}>{statuses[r.status]}</em>
+                      <em className={r.status}>
+                        {last ? statuses[r.status] : "未検索"}
+                      </em>
                       <b className="ml-auto">
                         {!manual && r.status !== "supported"
                           ? "—"
                           : diff
                             ? diff.cards.length + " 件"
-                            : "登録 " + count + " 件"}
+                            : "—"}
                       </b>
                       <ChevronDown size={17} />
                     </summary>
                     <div className="inside">
-                      <p>{r.message}</p>
+                      <p>
+                        {last
+                          ? r.message
+                          : "検索時に公開一覧の取得を試みます。"}
+                      </p>
                       <div className="row">
                         <small>
-                          {manual
-                            ? "外部への条件適用なし"
-                            : r.applied.map((k) => labels[k]).join("・") ||
-                              "適用なし"}
+                          {!last
+                            ? "検索前"
+                            : manual
+                              ? "外部への条件適用なし"
+                              : r.applied.length
+                                ? "一覧URLに指定：" +
+                                  r.applied.map((k) => labels[k]).join("・")
+                                : "適用なし"}
                         </small>
                         <a
                           target="_blank"
                           rel="noreferrer"
-                          href={sites[r.source]}
+                          href={r.sourceUrl ?? sites[r.source]}
                         >
-                          公式サイトを開く
+                          {r.sourceUrl && r.sourceUrl !== sites[r.source]
+                            ? "検索元を開く"
+                            : "公式サイトを開く"}
                           <ExternalLink size={14} />
                         </a>
                       </div>
@@ -741,7 +799,9 @@ export default function Page() {
                         <>
                           <p>
                             {ignored.length > 0 &&
-                              "外部未適用：" + ignored.join("・")}
+                              (r.status === "supported"
+                                ? "取得後に絞り込み："
+                                : "外部未適用：") + ignored.join("・")}
                             {manual && "　登録物件にのみ全条件を適用"}
                             {r.at && "　取得 " + time(r.at)}
                           </p>

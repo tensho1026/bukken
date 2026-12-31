@@ -30,7 +30,7 @@ test("no network, no fabricated listings", async (t) => {
   const spy = t.mock.method(globalThis, "fetch", () => {
     throw Error();
   });
-  const rows = await search(q);
+  const rows = await search({ ...q, localOnly: true });
   assert.equal(rows.length, 3);
   assert.ok(rows.every((v) => v.status === "manual" && !v.properties.length));
   assert.equal(spy.mock.callCount(), 0);

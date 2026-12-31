@@ -15,6 +15,7 @@ const size = z.number().positive().max(100000).optional();
 export const query = z
   .strictObject({
     areas: list,
+    localOnly: z.boolean().default(false),
     city: word.optional(),
     stations: list,
     min: num,
@@ -67,14 +68,19 @@ export const result = z
     source,
     status: z.enum(["manual", "supported", "unavailable", "error"]),
     message: word,
+    sourceUrl: z.url().optional(),
     properties: z.array(property),
     applied: z.array(query.keyof()),
     at: z.iso.datetime().optional(),
   })
-  .refine((r) =>
-    r.status === "supported"
-      ? !!r.at && r.properties.every((p) => p.source === r.source)
-      : !r.properties.length,
+  .refine(
+    (r) =>
+      (!r.sourceUrl ||
+        (r.sourceUrl.startsWith(sites[r.source]) &&
+          URL.canParse(r.sourceUrl))) &&
+      (r.status === "supported"
+        ? !!r.at && r.properties.every((p) => p.source === r.source)
+        : !r.properties.length),
   );
 export type Result = z.infer<typeof result>;
 export const response = z.object({

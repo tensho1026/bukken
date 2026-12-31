@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 for (const [input, expected, mime = "application/json"] of [
-  [{}, 200],
-  [{ areas: ["馬込", "中延"], max: 90000, fees: true }, 200],
+  [{ localOnly: true }, 200],
+  [{ localOnly: true, areas: ["馬込", "中延"], max: 90000, fees: true }, 200],
   [{ min: 20, max: 10 }, 400],
   [{ walk: -1 }, 400],
   ["{", 400],

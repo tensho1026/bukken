@@ -5,7 +5,7 @@ import { type Adapter, type Query, type Result, result } from "./types";
 export function search(
   q: Query,
   adapters: Adapter[] = [suumo, homes, athome],
-  ms = 6000,
+  ms = 20000,
 ) {
   return Promise.all(
     adapters.map(async (a): Promise<Result> => {
@@ -21,8 +21,7 @@ export function search(
         const row = result.parse(
           await Promise.race([a.search(q, controller.signal), timeout]),
         );
-        if (row.source !== a.source || row.status === "error")
-          throw new Error();
+        if (row.source !== a.source) throw new Error();
         return row;
       } catch {
         return {
